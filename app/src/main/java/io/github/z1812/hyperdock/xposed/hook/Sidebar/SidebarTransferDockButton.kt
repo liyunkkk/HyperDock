@@ -52,6 +52,9 @@ internal object SidebarTransferDockButton {
     private const val LAUNCH_DELAY_MS = 45L
 
     private const val FALLBACK_ITEM_EDGE_DP = 48f
+    /** 底部功能图标的白色描边强度，对齐宿主原生「全部应用」按钮那圈白边。 */
+    private const val BORDER_ALPHA = 215
+    private const val BORDER_ALPHA_SELECTED = 245
     private const val FOOTER_ROW_TAG = "hyperdock_transfer_dock_footer_row"
     private const val ALL_APPS_SLOT_TAG = "hyperdock_all_apps_slot"
     private const val TRANSFER_SLOT_TAG = "hyperdock_transfer_dock_slot"
@@ -241,6 +244,16 @@ internal object SidebarTransferDockButton {
                 lp.height = ViewGroup.LayoutParams.MATCH_PARENT
                 imageView.layoutParams = lp
             }
+        }
+        // The host paints its own rounded ring as a foreground/background on
+        // the tile. Leaving it in place would draw a second, slightly inset
+        // outline on top of ours; clear both so the shared glass drawable is
+        // the only thing drawing the border.
+        if (allAppsView.foreground != null) {
+            allAppsView.foreground = null
+        }
+        if (imageView.foreground != null) {
+            imageView.foreground = null
         }
         if (imageView.background != null) {
             imageView.background = null
@@ -432,10 +445,14 @@ internal object SidebarTransferDockButton {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
+        // Matches the native bottom-button ring the host draws around the
+        // all-apps tile: a crisp, near-opaque white hairline. At alpha 95 this
+        // ring was invisible next to it, which is what made the two icons look
+        // like different design systems.
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.argb(95, 255, 255, 255)
-            strokeWidth = (0.75f * density).coerceAtLeast(1f)
+            color = Color.argb(BORDER_ALPHA, 255, 255, 255)
+            strokeWidth = (0.9f * density).coerceAtLeast(1.2f)
         }
         protected val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -459,9 +476,9 @@ internal object SidebarTransferDockButton {
             if (selectedNow != isSelectedState) {
                 isSelectedState = selectedNow
                 borderPaint.color = if (selectedNow) {
-                    Color.argb(145, 255, 255, 255)
+                    Color.argb(BORDER_ALPHA_SELECTED, 255, 255, 255)
                 } else {
-                    Color.argb(95, 255, 255, 255)
+                    Color.argb(BORDER_ALPHA, 255, 255, 255)
                 }
                 invalidateSelf()
                 return true
