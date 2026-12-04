@@ -3,6 +3,7 @@ package io.github.z1812.hyperdock.xposed.hook.Sidebar
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -157,7 +158,7 @@ internal object SidebarTransferDockButton {
         }
 
         val transferBtn = createTransferDockButton(context, dock, btnW, btnH)
-        styleAllAppsButton(allAppsView, context.resources.displayMetrics.density, btnW, btnH)
+        styleAllAppsButton(allAppsView, context.resources.displayMetrics.density, btnW, btnH, isNightMode(context))
 
         // 与上方 GridLayoutManager(2) 一致：两个等宽 weight=1 格各自水平居中放置图标，
         // 保证底部「全部应用」与「中转站」与上方两列应用图标像素级对齐。
@@ -206,7 +207,9 @@ internal object SidebarTransferDockButton {
 
     private fun updateLayout(holder: FooterHolder, recycler: View, shouldShow: Boolean) {
         val density = holder.allAppsView.resources?.displayMetrics?.density ?: 3f
-        styleAllAppsButton(holder.allAppsView, density, holder.buttonWidthPx, holder.buttonHeightPx)
+        val night = isNightMode(holder.row.context)
+        styleAllAppsButton(holder.allAppsView, density, holder.buttonWidthPx, holder.buttonHeightPx, night)
+        (holder.transferButton.drawable as? GlassDockIconDrawable)?.refreshNightMode(night)
 
         // 同步 RecyclerView 左右内边距，确保两列中心线与上方应用网格完全重合。
         val padL = recycler.paddingLeft
@@ -227,7 +230,13 @@ internal object SidebarTransferDockButton {
     /**
      * 将原生「全部应用」按钮的图标重构为与中转站一致的液态磨砂玻璃圆角方块 + 细线 2×2 方格图标。
      */
-    private fun styleAllAppsButton(allAppsView: View, density: Float, widthPx: Int, heightPx: Int) {
+    private fun styleAllAppsButton(
+        allAppsView: View,
+        density: Float,
+        widthPx: Int,
+        heightPx: Int,
+        night: Boolean,
+    ) {
         val imageView = findFirstImageView(allAppsView) ?: return
         if (allAppsView is ViewGroup && allAppsView !== imageView) {
             if (allAppsView.background != null) {
@@ -269,8 +278,11 @@ internal object SidebarTransferDockButton {
         if (imageView.scaleType != ImageView.ScaleType.FIT_CENTER) {
             imageView.scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        if (imageView.drawable !is AllAppsIconDrawable) {
-            imageView.setImageDrawable(AllAppsIconDrawable(density, widthPx, heightPx))
+        val existing = imageView.drawable as? AllAppsIconDrawable
+        if (existing == null) {
+            imageView.setImageDrawable(AllAppsIconDrawable(imageView.context, density, widthPx, heightPx, night))
+        } else {
+            existing.refreshNightMode(night)
         }
     }
 
@@ -363,7 +375,15 @@ internal object SidebarTransferDockButton {
             isClickable = true
             isFocusable = true
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setImageDrawable(TransferDockIconDrawable(context.resources.displayMetrics.density, widthPx, heightPx))
+            setImageDrawable(
+                TransferDockIconDrawable(
+                    context,
+                    context.resources.displayMetrics.density,
+                    widthPx,
+                    heightPx,
+                    isNightMode(context),
+                ),
+            )
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -432,38 +452,79 @@ internal object SidebarTransferDockButton {
         return (fallbackDp * resources.displayMetrics.density).roundToInt()
     }
 
+    private fun isNightMode(context: Context?): Boolean {
+        val uiMode = context?.resources?.configuration?.uiMode ?: return false
+        return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
+
     /**
-     * 底部功能图标统一磨砂玻璃底座（圆角方块 + 竖向微光渐变 + 亮白细描边），
-     * 供「全部应用」与「HyperPortal 中转站」共用，保证两枚按钮视觉完全统一。
+     * 底部功能图标统一磨砂玻璃底座（圆角方块 + 竖向微光渐变 + 细描边），
+     * 供「全部应用」与「HyperPortal 中转站」共用，随系统浅/深色模式切换配色。
      */
     private abstract class GlassDockIconDrawable(
+        context: Context,
         protected val density: Float,
         private val widthPx: Int,
         private val heightPx: Int,
+        initialNight: Boolean,
     ) : Drawable() {
 
+        private val contextRef = java.lang.ref.WeakReference(context)
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
-        // Matches the native bottom-button ring the host draws around the
-        // all-apps tile: a crisp, near-opaque white hairline. At alpha 95 this
-        // ring was invisible next to it, which is what made the two icons look
-        // like different design systems.
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.argb(BORDER_ALPHA, 255, 255, 255)
             strokeWidth = (0.9f * density).coerceAtLeast(1.2f)
         }
         protected val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            color = Color.argb(242, 255, 255, 255)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         private val rect = RectF()
         private var lastBoundsH = -1
         private var lastSelected = false
+        private var lastNight: Boolean? = null
         private var isSelectedState = false
+        private var isNightState = initialNight
+
+        init {
+            applyPaletteColors(initialNight, false)
+        }
+
+        fun refreshNightMode(night: Boolean) {
+            if (isNightState != night) {
+                isNightState = night
+                applyPaletteColors(night, isSelectedState)
+                invalidateSelf()
+            }
+        }
+
+        private fun resolveNightMode(): Boolean {
+            val ctx = contextRef.get() ?: return isNightState
+            val uiMode = ctx.resources?.configuration?.uiMode ?: return isNightState
+            return (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        }
+
+        private fun applyPaletteColors(night: Boolean, selected: Boolean) {
+            if (night) {
+                borderPaint.color = if (selected) {
+                    Color.argb(BORDER_ALPHA_SELECTED, 255, 255, 255)
+                } else {
+                    Color.argb(BORDER_ALPHA, 255, 255, 255)
+                }
+                glyphPaint.color = Color.argb(242, 255, 255, 255)
+            } else {
+                // 浅色模式白雾底板上使用冷灰玻璃描边 + 深炭灰图标，避免白底白图标融为一体。
+                borderPaint.color = if (selected) {
+                    Color.argb(122, 22, 34, 52)
+                } else {
+                    Color.argb(74, 22, 34, 52)
+                }
+                glyphPaint.color = Color.argb(218, 24, 32, 46)
+            }
+        }
 
         override fun getIntrinsicWidth(): Int = widthPx
 
@@ -475,11 +536,7 @@ internal object SidebarTransferDockButton {
             val selectedNow = state.contains(android.R.attr.state_selected)
             if (selectedNow != isSelectedState) {
                 isSelectedState = selectedNow
-                borderPaint.color = if (selectedNow) {
-                    Color.argb(BORDER_ALPHA_SELECTED, 255, 255, 255)
-                } else {
-                    Color.argb(BORDER_ALPHA, 255, 255, 255)
-                }
+                applyPaletteColors(isNightState, selectedNow)
                 invalidateSelf()
                 return true
             }
@@ -492,22 +549,38 @@ internal object SidebarTransferDockButton {
             val h = b.height().toFloat()
             if (w <= 0f || h <= 0f) return
 
+            val nightNow = resolveNightMode()
+            if (nightNow != isNightState) {
+                isNightState = nightNow
+                applyPaletteColors(nightNow, isSelectedState)
+            }
+
             val size = minOf(w, h)
             val left = b.left + (w - size) * 0.5f
             val top = b.top + (h - size) * 0.5f
             val inset = borderPaint.strokeWidth * 0.5f
             rect.set(left + inset, top + inset, left + size - inset, top + size - inset)
 
-            if (lastBoundsH != b.height() || lastSelected != isSelectedState) {
+            if (lastBoundsH != b.height() || lastSelected != isSelectedState || lastNight != isNightState) {
                 lastBoundsH = b.height()
                 lastSelected = isSelectedState
+                lastNight = isNightState
+                val topColor: Int
+                val bottomColor: Int
+                if (isNightState) {
+                    topColor = if (isSelectedState) Color.argb(128, 255, 255, 255) else Color.argb(92, 255, 255, 255)
+                    bottomColor = if (isSelectedState) Color.argb(86, 224, 236, 255) else Color.argb(58, 224, 236, 255)
+                } else {
+                    topColor = if (isSelectedState) Color.argb(60, 22, 32, 48) else Color.argb(36, 22, 32, 48)
+                    bottomColor = if (isSelectedState) Color.argb(38, 30, 44, 66) else Color.argb(22, 30, 44, 66)
+                }
                 bgPaint.shader = LinearGradient(
                     left,
                     top,
                     left,
                     top + size,
-                    if (isSelectedState) Color.argb(128, 255, 255, 255) else Color.argb(92, 255, 255, 255),
-                    if (isSelectedState) Color.argb(86, 224, 236, 255) else Color.argb(58, 224, 236, 255),
+                    topColor,
+                    bottomColor,
                     Shader.TileMode.CLAMP,
                 )
             }
@@ -546,10 +619,12 @@ internal object SidebarTransferDockButton {
      * 与中转站图标视觉统一的「全部应用」2×2 细线圆角方格图标。
      */
     private class AllAppsIconDrawable(
+        context: Context,
         density: Float,
         widthPx: Int,
         heightPx: Int,
-    ) : GlassDockIconDrawable(density, widthPx, heightPx) {
+        initialNight: Boolean,
+    ) : GlassDockIconDrawable(context, density, widthPx, heightPx, initialNight) {
 
         private val cellRect = RectF()
 
@@ -579,10 +654,12 @@ internal object SidebarTransferDockButton {
      * 风格与底部功能区一致的磨砂玻璃圆角方块 + HyperPortal 中转站文件夹双箭头图标。
      */
     private class TransferDockIconDrawable(
+        context: Context,
         density: Float,
         widthPx: Int,
         heightPx: Int,
-    ) : GlassDockIconDrawable(density, widthPx, heightPx) {
+        initialNight: Boolean,
+    ) : GlassDockIconDrawable(context, density, widthPx, heightPx, initialNight) {
 
         private val folderPath = Path()
 
